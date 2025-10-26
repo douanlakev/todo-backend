@@ -1,10 +1,15 @@
-name: CI Pipeline
+name: CI Pipeline todo-backend
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - dev
+      - main
   pull_request:
     branches:
-      - 'main'
+      - dev
+      - main
 
 env:
   DOCKER_REGISTRY: "docker.io"
@@ -51,7 +56,8 @@ jobs:
 
       - name: Save data to file
         run: |
-          echo "image-tag=${{ steps.meta.outputs.tags }}" > output.txt
+          echo "image-name=${{ env.DOCKER_IMAGE_NAME }}" > output.txt
+          echo "image-tag=${{ github.sha }}" >> output.txt
 
       - name: Upload file as artifact
         uses: actions/upload-artifact@v4
@@ -67,13 +73,14 @@ jobs:
         run: |
           sudo apt-get update
           wget https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -O /usr/bin/yq && chmod +x /usr/bin/yq
-          echo "Print yq version"
           yq --version
 
       - name: Checkout to gitops remote repository 
         run: |
           git clone https://${{ secrets.INFRA_REPO_USERNAME }}:${{ secrets.INFRA_REPO_TOKEN }}@${{ secrets.INFRA_REPO_URL }}
+          cd todo-gitops
           git config user.name "github-runner-backend"
+          git config user.email "github-runner-backend@users.noreply.github.com"
 
       - name: Download artifact from job1
         uses: actions/download-artifact@v4
@@ -86,17 +93,33 @@ jobs:
           echo "Image tag is $IMAGE_TAG"
           echo "IMAGE_TAG=$IMAGE_TAG" >> $GITHUB_ENV
 
-      - name: Update helm dev values environment with new image tag
+      - name: Select values file depending on branch
         run: |
-          cd app-helm/environments/development-values.yaml 
-          echo "image tag: $IMAGE_TAG"
-          yq -i ".backend.image.tag = \"$IMAGE_TAG\"" development-values.yaml
+          if [[ "${{ github.ref }}" == "refs/heads/dev" || "${{ github.base_ref }}" == "dev" ]]; then
+            VALUES_FILE="development-values.yaml"
+            TARGET_BRANCH="dev"
+          elif [[ "${{ github.ref }}" == "refs/heads/main" || "${{ github.base_ref }}" == "main" ]]; then
+            VALUES_FILE="production-values.yaml"
+            TARGET_BRANCH="main"
+          else
+            echo "Unknown branch: ref=${{ github.ref }}, base_ref=${{ github.base_ref }}"
+            exit 1
+          fi
+
+          echo "Updating environment for branch: $TARGET_BRANCH"
+          echo "Using values file: $VALUES_FILE"
+          echo "VALUES_FILE=$VALUES_FILE" >> $GITHUB_ENV
+          echo "TARGET_BRANCH=$TARGET_BRANCH" >> $GITHUB_ENV
+
+      - name: Update helm values with new image tag
+        run: |
+          cd todo-gitops/app-helm/environments
+          echo "Updating $VALUES_FILE with tag $IMAGE_TAG"
+          yq -i ".backend.image.tag = \"$IMAGE_TAG\"" "$VALUES_FILE"
 
       - name: Commit and push changes
         run: |
-          cd app-helm/environments/development-values.yaml
+          cd todo-gitops/app-helm/environments
           git add .
-          git commit -m "chore: Update todo-backend image tag to $IMAGE_TAG"
+          git commit -m "chore(${TARGET_BRANCH}): Update todo-backend image tag to $IMAGE_TAG"
           git push
-
-          
